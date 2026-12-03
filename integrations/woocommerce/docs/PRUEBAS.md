@@ -1,0 +1,92 @@
+# Reporte de pruebas · 2 de diciembre de 2026
+
+**Resultado.** El paquete 0.1.0 pasó la instalación y activación con WP-CLI, los checkouts clásico y Blocks en navegador y la confirmación con HPOS activo en una tienda local. Todas las operaciones financieras utilizaron datos de prueba.
+
+| Componente ejecutado | Versión o alcance |
+|---|---|
+| WordPress / WooCommerce | 6.9 / 10.4.3 |
+| PHP / MariaDB | 8.3.36 x64 / 10.11.16, base independiente en Windows |
+| Navegador | Microsoft Edge en modo headless, controlado por Playwright 1.56.1 |
+| ZIP final | SHA-256 `30ec622dfc3fc1363528c6954661d669501f4060776e1e3682fe0f408cea7a4f` |
+
+### Evidencia reproducible
+
+| Prueba | Resultado observado | Reproducción |
+|---|---|---|
+| Paquete | Siete archivos, CRC correcto, contenido idéntico al fuente y mismo SHA-256 en dos empaquetados | `python tools/package.py` |
+| Instalación | Instalación inicial en tienda limpia; reinstalación y activación de la compilación final desde ZIP | `bash dev/setup.sh` |
+| Checkout clásico | Artículo virtual MXN, datos del comprador, método de pruebas visible, envío del formulario y redirección al pago del mock | `bash dev/browser.sh` |
+| Checkout Blocks | Registro PHP/JS, etiqueta visible, formulario de bloques, Store API y redirección al mismo tipo de destino | `bash dev/browser.sh` |
+| HPOS | Pedido pendiente tras redirección. Identidad e importe comprobados. Transacción persistida tras confirmación | `tests/integration.php` con WP-CLI |
+| Firma y estados | Aviso sin firma rechazado, importe distinto rechazado, callback firmado sin confirmación de A conserva pendiente, notificación repetida sin efecto adicional | `tests/integration.php` |
+| Timeout y recuperación | A simulado crea un cobro, la respuesta se pierde y el sondeo recupera exactamente el mismo ID. Confirmados reintento, rechazo de URL ajena, expiración y revisión de pago tardío | `tests/recovery.php` |
+| Concurrencia | Dos procesos PHP con conexiones DB distintas recuperan el mismo pago. Dos callbacks concurrentes dejan una sola ejecución de payment_complete, también comprobada desde un tercer proceso | `python tests/race.py` |
+| Callback por HTTP local | El servidor de WordPress contestó 401 a firma caducada y al perfil de producción sin credenciales, y 200 a una entrega válida de sandbox | `python tests/race.py` |
+| Protocolo | Centavos sin flotantes, valores inválidos, orígenes, firma sobre bytes y vinculación estricta de identidad | `php tests/protocol.php` |
+| Servidor mock | Alta concurrente, autenticación, conflicto de idempotencia, consulta y doble canje concurrente con un único éxito | `python tests/mock_contract.py` |
+| Formato | Sintaxis PHP y JS comprobada. OpenAPI 3.1 validada con Redocly CLI 2.13.0, reglas spec. Compose 2.39.4 aceptó la configuración y se comprobaron las cuatro etiquetas de imágenes | CI y `docker compose config --quiet` |
+
+Extracto de salida de la ejecución final en la tienda:
+
+```text
+PASS two checkout workers, same mock payment; two callbacks, one WooCommerce completion
+PASS HPOS active
+PASS gateway registered and configured
+PASS repeat checkout returns same payment
+PASS redirect leaves order pending
+PASS reject unsigned event
+PASS reject amount mismatch
+PASS signed notification cannot override pending backend
+PASS callback accepts duplicate
+PASS payment_complete fires exactly once
+PASS transaction persisted via HPOS CRUD
+PASS lost POST response leaves checkout retryable
+PASS reconciliation queued before first POST
+PASS poll recovers original payment with the saved idempotency key
+PASS pending payment schedules next poll
+PASS unexpected screen origin refused
+PASS authoritative expiry closes unpaid order
+PASS late payment goes to manual review
+PASS classic browser checkout redirects to sandbox payment screen
+PASS blocks browser checkout redirects to sandbox payment screen
+PASS HTTP callback, stale rejection and sandbox/production isolation
+```
+
+### Incidencias encontradas y corregidas
+
+- El fixture inicial de Blocks solo insertaba el bloque exterior. La prueba de compra detectó la ausencia del formulario. El instalador ahora reutiliza el contenido completo de la página estándar de WooCommerce.
+- Dos procesos simultáneos podían competir por la programación de la conciliación con el cron inicial. El plugin pasó a usar Action Scheduler y comprueba los argumentos de pedido y ronda antes de programar.
+- El test de concurrencia detectó doble finalización por una copia del pedido leída antes de adquirir el bloqueo. La pasarela ahora descarta la caché de la petición después del bloqueo y vuelve a cargar el pedido. La prueba concurrente pasó en las repeticiones finales.
+- El fixture SQLite conservaba un descriptor abierto en Windows al terminar la prueba. Se corrigió el cierre y se repitió la suite del mock.
+- PHP local emitió un aviso de configuración por cargar dos veces OpenSSL. Las comprobaciones funcionales terminaron con código 0.
+
+### Alcance pendiente
+
+El motor Docker no está disponible en este equipo. Se validó el archivo Compose pero se ejecutó la tienda con PHP y MariaDB nativos. El flujo de GitHub Actions está preparado y no se lanzó externamente. El transporte del laboratorio redirige el origen ficticio por la red local. Quedan por comprobar la conexión TLS con los dominios reales, la integración AWS/Pey y el QR y canje reales de C. Los casos de recuperación ejecutan el trabajador y verifican el siguiente trabajo en cola; la ventana completa de reintentos no se esperó en tiempo real. La prueba de navegador cubre un artículo virtual y una configuración de tienda. No se ejecutó una matriz de versiones, una auditoría integral de accesibilidad ni una prueba de carga. El formulario reutiliza los controles y etiquetas de WooCommerce.
+
+El contrato, los resultados de sandbox y el manual se entregan para revisión del equipo antes del plazo interno. La validación del bounty por la organización queda pendiente.
+
+### Revisión del 3 de diciembre de 2026
+
+Se repitieron las pruebas de protocolo PHP y del simulador Python, la validación de sintaxis PHP/JS y el empaquetado. Todas pasaron y el ZIP reconstruido coincide con el SHA-256 del 2 de diciembre. Studio devolvió cero sitios locales. Los resultados de checkout y HPOS son los de la ejecución del día 2. Para repetir la compra en Studio hace falta una tienda con WooCommerce y MySQL/MariaDB que admita GET_LOCK. Docker CLI tampoco estuvo disponible en esta revisión.
+
+Con AWS Core se contrastó el requisito de publicar /v1/payments en la raíz del origen HTTPS configurado. Falta probar esa ruta contra el sandbox de A. Con las pautas de webhooks de Shopify App Builder se revisaron la firma sobre bytes originales, la comparación en tiempo constante y la deduplicación por evento. El paquete es de WooCommerce y la revisión no acredita funcionamiento en Shopify ni elegibilidad para su bounty.
+
+### Tienda de WordPress Studio · ejecución posterior del 3 de diciembre
+
+Se creó **SentinelPay Sandbox**, se instalaron WooCommerce 10.4.3 y el ZIP distribuible, y se trasladó la base inicial de SQLite a una instancia MariaDB 10.11.16 exclusiva de esta tienda. Se conservó la copia inicial fuera del sitio. La web y las pruebas se ejecutaron desde Studio con PHP 8.4.
+
+| Prueba sobre localhost:8881 | Resultado |
+|---|---|
+| Compras con navegador, producto virtual 123.45 MXN | PASS en clásico y Blocks, hasta el destino de C interceptado por el navegador |
+| tests/integration.php vía Studio | 10 comprobaciones aprobadas con HPOS activo |
+| tests/recovery.php vía Studio | 7 comprobaciones aprobadas, incluida la recuperación del mismo cobro |
+| Dos invocaciones concurrentes de checkout y dos de callback | Mismo identificador, dos respuestas 200 y una única finalización comprobada tras la recarga |
+| Callback HTTP a la tienda | Firma caducada 401, perfil producción sin configurar 401, aviso válido 200 |
+| Protocolo, mock y empaquetado | Aprobados otra vez; misma huella de la distribución |
+
+La tienda quedó abierta en sandbox. El laboratorio simula los cobros y el navegador automatizado intercepta la URL reservada de la pantalla. La navegación manual se detiene en ese destino hasta conectar a C. Docker, la CI remota, la conexión con A/Pey y el pago con dinero real siguen pendientes.
+
+### Integración de la rama feature/parte-b
+
+Desde integrations/woocommerce pasaron el protocolo PHP, el contrato del simulador y la comprobación de sintaxis del plugin. El empaquetador reprodujo el SHA-256 de la entrega probada en Studio. Las compras en navegador corresponden a la ejecución en Studio descrita arriba. El flujo de GitHub Actions usa esta carpeta como directorio de trabajo.

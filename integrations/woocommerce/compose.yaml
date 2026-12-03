@@ -1,0 +1,54 @@
+name: sentinelpay-module-b
+x-env: &env
+  WORDPRESS_DB_HOST: db
+  WORDPRESS_DB_NAME: lab
+  WORDPRESS_DB_USER: lab
+  WORDPRESS_DB_PASSWORD: local-fixture
+  WP_ENVIRONMENT_TYPE: local
+  SP_LOCAL_MOCK: http://mock:18968
+x-files: &files
+  - wordpress:/var/www/html
+  - ./dev/local-transport.php:/var/www/html/wp-content/mu-plugins/local-transport.php:ro
+services:
+  db:
+    image: mariadb:10.11.14
+    environment:
+      MARIADB_DATABASE: lab
+      MARIADB_USER: lab
+      MARIADB_PASSWORD: local-fixture
+      MARIADB_RANDOM_ROOT_PASSWORD: "yes"
+    volumes: [database:/var/lib/mysql]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+  mock:
+    image: python:3.12.10-alpine
+    command: ["python", "/lab/mock.py", "--bind", "0.0.0.0"]
+    environment: {SP_MOCK_DB: /data/mock.sqlite}
+    volumes:
+      - ./dev:/lab:ro
+      - mock-data:/data
+  wordpress:
+    image: wordpress:6.9-php8.3-apache
+    environment: *env
+    volumes: *files
+    ports: ["127.0.0.1:18967:80"]
+    depends_on:
+      db: {condition: service_healthy}
+      mock: {condition: service_started}
+  cli:
+    image: wordpress:cli-2.12.0-php8.3
+    user: "33:33"
+    environment: *env
+    entrypoint: ["wp"]
+    volumes:
+      - wordpress:/var/www/html
+      - ./dev/local-transport.php:/var/www/html/wp-content/mu-plugins/local-transport.php:ro
+      - .:/project:ro
+    profiles: ["tools"]
+volumes:
+  wordpress: {}
+  database: {}
+  mock-data: {}

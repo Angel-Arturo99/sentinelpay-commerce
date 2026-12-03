@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+*.pem
+*.key
+cdk.out/
+node_modules/
+dist/
+*.zip
+.DS_Store

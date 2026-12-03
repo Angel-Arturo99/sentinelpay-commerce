@@ -9,3 +9,9 @@ node_modules/
 dist/
 *.zip
 .DS_Store
+core/*
+!core/__init__.py
+!core/requirements.txt
+!core/handlers/
+!core/payments/
+!core/trust_engine/

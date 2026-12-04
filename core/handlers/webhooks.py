@@ -4,11 +4,7 @@ import logging
 import os
 import boto3
 from botocore.exceptions import ClientError
-from trust_engine.validator import (
-    generate_redemption_token,
-    validate_payment_match,
-    verify_pey_webhook,
-)
+from trust_engine.validator import generate_redemption_token, validate_payment_match, verify_pey_webhook
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -30,9 +26,7 @@ def _get_secrets() -> dict:
 
 def _extract_raw_body(event: dict) -> bytes:
     body = event.get("body") or ""
-    if event.get("isBase64Encoded"):
-        return base64.b64decode(body)
-    return body.encode("utf-8")
+    return base64.b64decode(body) if event.get("isBase64Encoded") else body.encode("utf-8")
 
 
 def _res(status: int, body: dict, req_id: str) -> dict:
@@ -57,7 +51,6 @@ def lambda_handler(event: dict, context) -> dict:
     try:
         payload = verify_pey_webhook(raw_bytes, headers, binding_cfg["webhook_secret"])
     except ValueError:
-        logger.warning("Firma inválida rechazada | binding=%s requestId=%s", binding, req_id)
         return _res(401, {"code": "INVALID_SIGNATURE", "message": "Firma o ventana temporal inválida."}, req_id)
 
     merchant_id = binding_cfg["merchant_id"]
@@ -79,15 +72,9 @@ def lambda_handler(event: dict, context) -> dict:
         beneficiary,
     )
 
-    # 1. Registrar evento idempotente
     try:
         table.put_item(
-            Item={
-                "PK": f"BINDING#{binding}",
-                "SK": f"WEBHOOK#{webhook_id}",
-                "orderId": order_id,
-                "requestId": req_id,
-            },
+            Item={"PK": f"BINDING#{binding}", "SK": f"WEBHOOK#{webhook_id}", "orderId": order_id, "requestId": req_id},
             ConditionExpression="attribute_not_exists(PK)",
         )
     except ClientError as exc:
@@ -103,14 +90,10 @@ def lambda_handler(event: dict, context) -> dict:
         )
         return _res(200, {"status": "flagged_for_review"}, req_id)
 
-    # 2. Confirmar pago y generar token de canje único (guardar solo el hash)
     token_data = generate_redemption_token()
     table.update_item(
         Key=order_key,
-        UpdateExpression=(
-            "SET paymentStatus = :ps, fulfillmentStatus = :fs, "
-            "redemptionTokenHash = :th, tokenExpiresAt = :te"
-        ),
+        UpdateExpression="SET paymentStatus = :ps, fulfillmentStatus = :fs, redemptionTokenHash = :th, tokenExpiresAt = :te",
         ConditionExpression="paymentStatus <> :ps",
         ExpressionAttributeValues={
             ":ps": "confirmado",
@@ -120,19 +103,14 @@ def lambda_handler(event: dict, context) -> dict:
         },
     )
 
-    # 3. Encolar sincronización hacia WooCommerce
     sqs.send_message(
         QueueUrl=os.environ["WOO_SYNC_QUEUE_URL"],
-        MessageBody=json.dumps(
-            {
-                "merchantId": merchant_id,
-                "orderId": order_id,
-                "paymentId": order_item["paymentId"],
-                "webhookId": webhook_id,
-                "pickupToken": token_data["raw_token"],
-            }
-        ),
+        MessageBody=json.dumps({
+            "merchantId": merchant_id,
+            "orderId": order_id,
+            "paymentId": order_item["paymentId"],
+            "webhookId": webhook_id,
+            "pickupToken": token_data["raw_token"],
+        }),
     )
-
-    logger.info("Pago confirmado y encolado | orderId=%s requestId=%s", order_id, req_id)
     return _res(200, {"status": "confirmed"}, req_id)

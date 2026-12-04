@@ -22,9 +22,7 @@ def lambda_handler(event: dict, context) -> dict:
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
     merchant_id = headers.get("x-merchant-id")
     idem_key = headers.get("idempotency-key")
-
-    body = json.loads(event.get("body") or "{}")
-    raw_token = body.get("token", "")
+    raw_token = json.loads(event.get("body") or "{}").get("token", "")
 
     if not order_id or not merchant_id or not raw_token or not idem_key:
         return _res(400, {"code": "BAD_REQUEST", "message": "Faltan datos requeridos para el canje."}, req_id)
@@ -49,7 +47,6 @@ def lambda_handler(event: dict, context) -> dict:
     folio = f"CANJE-{uuid.uuid4().hex[:6].upper()}"
     redeemed_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    # Escritura condicional atómica: garantiza que entre 2 operadores concurrentes solo 1 gane
     try:
         table.update_item(
             Key=order_key,
@@ -65,16 +62,7 @@ def lambda_handler(event: dict, context) -> dict:
         )
     except ClientError as exc:
         if exc.response["Error"]["Code"] == "ConditionalCheckFailedException":
-            return _res(409, {"code": "ALREADY_REDEEMED", "message": "Canje concurrente rechazado: ya fue entregado."}, req_id)
+            return _res(409, {"code": "ALREADY_REDEEMED", "message": "Canje concurrente rechazado."}, req_id)
         return _res(503, {"code": "DB_ERROR", "message": "Error al registrar canje."}, req_id)
 
-    return _res(
-        201,
-        {
-            "redemptionFolio": folio,
-            "orderId": order_id,
-            "fulfillmentStatus": "canjeada",
-            "redeemedAt": redeemed_at,
-        },
-        req_id,
-    )
+    return _res(201, {"redemptionFolio": folio, "orderId": order_id, "fulfillmentStatus": "canjeada", "redeemedAt": redeemed_at}, req_id)

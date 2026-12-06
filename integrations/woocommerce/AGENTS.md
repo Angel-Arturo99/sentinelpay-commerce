@@ -1,0 +1,3 @@
+# SentinelPay Commerce · módulo B
+
+Trabaja en el plugin y sus pruebas. El backend y el canje pertenecen a A, las pantallas a C. Documenta cambios del contrato en contracts/ y solicita acuerdo antes de activar producción. Mantén toda simulación en dev/ o tests/. Usa exclusivamente CRUD de WooCommerce para pedidos. Conserva la clave de idempotencia incluso tras respuestas ambiguas. Antes de entregar ejecuta los comandos de README.md y actualiza docs/PRUEBAS.md con evidencia y limitaciones. El empaquetador usa una lista explícita. Nunca incluyas credenciales, fixtures o servicios de desarrollo en el ZIP.

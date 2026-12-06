@@ -1,0 +1,6 @@
+.lab-path
+node_modules/
+mock.sqlite*
+__pycache__/
+test-results/
+.env

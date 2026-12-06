@@ -123,10 +123,15 @@
                   "payment_id": {
                     "type": "string",
                     "pattern": "^[A-Za-z0-9_-]{1,100}$"
+                  },
+                  "token": {
+                    "type": "string",
+                    "description": "Código de recogida del cliente"
                   }
                 },
                 "required": [
-                  "payment_id"
+                  "payment_id",
+                  "token"
                 ]
               }
             }

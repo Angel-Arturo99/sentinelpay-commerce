@@ -1,121 +1,153 @@
-import json
+import hashlib
 import os
+import re
+import secrets
+import time
 import uuid
-from datetime import datetime, timezone
-import boto3
-from boto3.dynamodb.conditions import Key
+
 from botocore.exceptions import ClientError
+from contract import (
+    body,
+    config,
+    headers,
+    https_url,
+    key,
+    lookup,
+    merchant,
+    profile,
+    public_payment,
+    response,
+    table,
+)
 from payments.pey_adapter import create_codi_charge
 
-dynamodb = boto3.resource("dynamodb")
-table = dynamodb.Table(os.environ["TABLE_NAME"])
-secrets_client = boto3.client("secretsmanager")
-_SECRET_CACHE = None
 
-
-def _get_secrets() -> dict:
-    global _SECRET_CACHE
-    if _SECRET_CACHE is None:
-        raw = secrets_client.get_secret_value(SecretId=os.environ["SECRET_ARN"])["SecretString"]
-        _SECRET_CACHE = json.loads(raw) if raw else {}
-    return _SECRET_CACHE
-
-
-def _res(status: int, body: dict, req_id: str) -> dict:
-    body["requestId"] = req_id
-    return {"statusCode": status, "headers": {"Content-Type": "application/json"}, "body": json.dumps(body)}
-
-
-def lambda_handler(event: dict, context) -> dict:
-    req_id = getattr(context, "aws_request_id", "local-req")
-    method = event.get("httpMethod", "")
-    headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
-
-    if method == "GET":
-        payment_id = (event.get("pathParameters") or {}).get("id")
-        items = table.query(
-            IndexName="GSI1",
-            KeyConditionExpression=Key("GSI1PK").eq(f"PAYMENT#{payment_id}"),
-        ).get("Items", [])
-        if not items:
-            return _res(404, {"code": "NOT_FOUND", "message": "Cobro no encontrado."}, req_id)
-        item = items[0]
-        return _res(200, {
-            "paymentId": item["paymentId"],
-            "orderId": item["orderId"],
-            "amountMinor": int(item["amountMinor"]),
-            "currency": item["currency"],
-            "paymentStatus": item["paymentStatus"],
-            "wooSyncStatus": item["wooSyncStatus"],
-            "fulfillmentStatus": item["fulfillmentStatus"],
-            "qrPayload": item.get("qrPayload", ""),
-            "expiresAt": item["expiresAt"],
-        }, req_id)
-
-    if method == "POST":
-        api_key = headers.get("x-store-api-key")
-        idem_key = headers.get("idempotency-key")
-        if not api_key or not idem_key:
-            return _res(400, {"code": "BAD_REQUEST", "message": "Falta X-Store-Api-Key o Idempotency-Key."}, req_id)
-
-        merchant = _get_secrets().get("api_keys", {}).get(api_key)
-        if not merchant:
-            return _res(403, {"code": "FORBIDDEN", "message": "API Key de tienda inválida."}, req_id)
-
-        body = json.loads(event.get("body") or "{}")
-        order_id = body.get("orderId")
-        amount_minor = body.get("amountMinor")
-        currency = body.get("currency", "MXN")
-
-        if not order_id or not isinstance(amount_minor, int) or amount_minor < 100 or currency != "MXN":
-            return _res(400, {"code": "INVALID_INPUT", "message": "orderId, amountMinor (>=100) o currency inválidos."}, req_id)
-
-        merchant_id = merchant["merchant_id"]
-        existing_idem = table.get_item(Key={"PK": f"MERCHANT#{merchant_id}", "SK": f"IDEMP#{idem_key}"}).get("Item")
-        if existing_idem:
-            if existing_idem["orderId"] != order_id or int(existing_idem["amountMinor"]) != amount_minor:
-                return _res(409, {"code": "IDEMPOTENCY_CONFLICT", "message": "Idempotency-Key usada con datos distintos."}, req_id)
-            return _res(201, existing_idem["responseSnapshot"], req_id)
-
-        charge = create_codi_charge(order_id, amount_minor, currency, merchant.get("pey", {}))
-        payment_id = f"pay_{uuid.uuid4().hex[:20]}"
-        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-        snapshot = {
-            "paymentId": payment_id,
-            "orderId": order_id,
-            "amountMinor": amount_minor,
-            "currency": currency,
-            "paymentStatus": "pendiente",
-            "wooSyncStatus": "pendiente",
-            "fulfillmentStatus": "bloqueada",
-            "qrPayload": charge["qrPayload"],
-            "expiresAt": charge["expiresAt"],
-        }
-
+def lambda_handler(event, context):
+    cfg = config()
+    account = merchant(event, cfg)
+    if not account:
+        return response(401, {"error": "unauthorized"})
+    mid, mode = account["merchant_id"], account["mode"]
+    if mode != (
+        "sandbox" if os.environ.get("PEY_MOCK_MODE") == "true" else "production"
+    ):
+        return response(403, {"error": "environment_mismatch"})
+    if event.get("httpMethod") == "GET":
+        item = lookup((event.get("pathParameters") or {}).get("id"))
+        if not item or (item.get("merchant_id"), item.get("mode")) != (mid, mode):
+            return response(404, {"error": "unknown_payment"})
+        return response(200, public_payment(item))
+    if event.get("httpMethod") != "POST":
+        return response(405, {"error": "method"})
+    try:
+        data = body(event)
+        idem = str(uuid.UUID(headers(event).get("idempotency-key", "")))
+        order, amount = data["order_id"], data["amount_cents"]
+        if (
+            not isinstance(order, str)
+            or not re.fullmatch(r"[1-9][0-9]{0,15}", order)
+            or type(amount) is not int
+            or not 1 <= amount <= 999999999999
+        ):
+            raise ValueError()
+        if (data["merchant_id"], data["mode"], data["currency"]) != (mid, mode, "MXN"):
+            raise ValueError()
+    except (KeyError, ValueError, TypeError):
+        return response(422, {"error": "invalid_request"})
+    site = profile(cfg, mid)
+    base = site.get("screen_base", "").rstrip("/")
+    if not https_url(base):
+        return response(503, {"error": "screen_configuration"})
+    k = key(mid, order)
+    idem_key = {"PK": k["PK"], "SK": "IDEMP#" + idem}
+    now = int(time.time())
+    pid = "pay_" + uuid.uuid4().hex
+    ticket = secrets.token_urlsafe(32)
+    item = {
+        **k,
+        "orderId": order,
+        "paymentId": pid,
+        "merchant_id": mid,
+        "amountMinor": amount,
+        "currency": "MXN",
+        "mode": mode,
+        "idempotency": idem,
+        "paymentStatus": "creando",
+        "fulfillmentStatus": "bloqueada",
+        "wooSyncStatus": "pendiente",
+        "lease": now + 30,
+        "ticketHash": hashlib.sha256(ticket.encode()).hexdigest(),
+        "checkout_url": base + "/" + pid + "?t=" + ticket,
+    }
+    # Reserve the key permanently before contacting the provider; conditional order write serializes rival keys.
+    try:
+        table.put_item(
+            Item={**idem_key, "orderId": order, "amountMinor": amount, "mode": mode},
+            ConditionExpression="attribute_not_exists(PK)",
+        )
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+            raise
+        saved = table.get_item(Key=idem_key, ConsistentRead=True)["Item"]
+        if (saved.get("orderId"), saved.get("amountMinor"), saved.get("mode")) != (
+            order,
+            amount,
+            mode,
+        ):
+            return response(409, {"error": "key_conflict"})
+    try:
+        table.put_item(Item=item, ConditionExpression="attribute_not_exists(PK)")
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+            raise
+        item = table.get_item(Key=k, ConsistentRead=True)["Item"]
+        if (
+            item.get("idempotency") != idem
+            or item.get("mode") != mode
+            or item.get("amountMinor") != amount
+        ):
+            return response(409, {"error": "order_conflict"})
+        if item["paymentStatus"] != "creando":
+            return response(200, public_payment(item))
+        if mode == "production":
+            # The published Pey QR contract provides no retry key. A lost
+            # response must be reconciled before another QR can be issued.
+            return response(503, {"error": "provider_reconciliation_required"})
         try:
-            table.put_item(Item={
-                "PK": f"MERCHANT#{merchant_id}",
-                "SK": f"ORDER#{order_id}",
-                "GSI1PK": f"PAYMENT#{payment_id}",
-                "GSI1SK": f"CHARGE#{charge['providerChargeId']}",
-                "providerChargeId": charge["providerChargeId"],
-                "createdAt": now_iso,
-                **snapshot,
-            })
-            table.put_item(
-                Item={
-                    "PK": f"MERCHANT#{merchant_id}",
-                    "SK": f"IDEMP#{idem_key}",
-                    "orderId": order_id,
-                    "amountMinor": amount_minor,
-                    "responseSnapshot": snapshot,
+            table.update_item(
+                Key=k,
+                UpdateExpression="SET lease = :next",
+                ConditionExpression="lease <= :now AND paymentStatus = :creating",
+                ExpressionAttributeValues={
+                    ":next": now + 30,
+                    ":now": now,
+                    ":creating": "creando",
                 },
-                ConditionExpression="attribute_not_exists(PK)",
             )
-        except ClientError:
-            return _res(409, {"code": "CONFLICT", "message": "Conflicto concurrente al crear intención."}, req_id)
-
-        return _res(201, snapshot, req_id)
-
-    return _res(405, {"code": "METHOD_NOT_ALLOWED", "message": "Método no permitido."}, req_id)
+        except ClientError as lock:
+            if lock.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                return response(503, {"error": "creation_pending"})
+            raise
+    try:
+        charge = create_codi_charge(
+            order, amount, "MXN", site.get("pey", {}), item["paymentId"], mode
+        )
+    except (OSError, ValueError, KeyError):
+        return response(503, {"error": "provider_reconciliation_required"})
+    result = table.update_item(
+        Key=k,
+        UpdateExpression="SET paymentStatus=:p, GSI1PK=:g, GSI1SK=:s, providerChargeId=:c, qrPayload=:q, expiresAt=:e",
+        ConditionExpression="paymentStatus=:creating AND lease=:lease",
+        ExpressionAttributeValues={
+            ":p": "pendiente",
+            ":creating": "creando",
+            ":lease": now + 30,
+            ":g": "PAYMENT#" + item["paymentId"],
+            ":s": "CHARGE#" + charge["providerChargeId"],
+            ":c": charge["providerChargeId"],
+            ":q": charge["qrPayload"],
+            ":e": charge["expiresAt"],
+        },
+        ReturnValues="ALL_NEW",
+    )
+    return response(201, public_payment(result["Attributes"]))

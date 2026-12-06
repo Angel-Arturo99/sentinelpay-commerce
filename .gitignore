@@ -11,6 +11,7 @@ dist/
 .DS_Store
 core/*
 !core/__init__.py
+!core/contract.py
 !core/requirements.txt
 !core/handlers/
 !core/payments/

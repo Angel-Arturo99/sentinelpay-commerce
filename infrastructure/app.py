@@ -6,7 +6,7 @@ from sentinelpay_stack import SentinelPayStack
 app = cdk.App()
 SentinelPayStack(
     app,
-    "SentinelPayCommerceDevStack",
+    "SentinelPayCommerceLiveStack" if app.node.try_get_context("peyLive") == "true" else "SentinelPayCommerceDevStack",
     env=cdk.Environment(
         account=os.getenv("CDK_DEFAULT_ACCOUNT"),
         region=os.getenv("CDK_DEFAULT_REGION", "us-east-1"),

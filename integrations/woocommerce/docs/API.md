@@ -1,6 +1,6 @@
-# Acuerdo de integración pendiente con A y C
+# Contrato de la integración WooCommerce
 
-La versión 0.1.0 del [contrato](../contracts/openapi.json) es una propuesta interna de SentinelPay. A debe aprobar autenticación, modelo de estados, idempotencia, duración de pagos y ventana de reintento. Ninguna ruta representa una API oficial de Pey.
+El [contrato](../contracts/openapi.json) corresponde al backend SentinelPay de esta rama. Los endpoints de Pey y la configuración del comercio están en la [guía de integración](../../../docs/INTEGRACION.md). Para canjear, el personal presenta el código de recogida en el campo `token` además de `payment_id`. Validar en staging antes de activar producción.
 
 | Emisor → destino | Operación | Resultado |
 |---|---|---|

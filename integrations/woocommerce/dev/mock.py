@@ -72,6 +72,8 @@ class Handler(BaseHTTPRequestHandler):
                 # A owns atomic redemption. Separate staff capability in this fixture.
                 if self.headers.get("X-Staff-Token") != "local-demo-staff":
                     return self.reply(403, {"error": "staff_only"})
+                    if data.get("token") != "local-demo-pickup":
+                        return self.reply(403, {"error": "invalid_pickup_token"})
                 changed = db.execute("UPDATE payments SET redeemed=1 WHERE id=? AND status='paid' AND redeemed=0", (data.get("payment_id"),)).rowcount
                 return self.reply(200 if changed else 409, {"redeemed": bool(changed)})
             if self.path != "/v1/payments":

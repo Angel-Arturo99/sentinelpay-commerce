@@ -53,7 +53,7 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.call(path, dict(request, amount_cents=1))[0], 409)
         self.assertEqual(self.call(path, dict(request, mode="production"))[0], 422)
         redeem = "/v1/fulfillment/redeem"
-        payload = {"payment_id": data["payment_id"]}
+        payload = {"payment_id": data["payment_id"], "token":"local-demo-pickup"}
         staff = {"X-Staff-Token":"local-demo-staff"}
         self.assertEqual(self.call(redeem, payload)[0], 403)
         self.assertEqual(self.call(redeem, payload, **staff)[0], 409)

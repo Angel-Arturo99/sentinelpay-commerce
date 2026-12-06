@@ -3,13 +3,26 @@ from aws_cdk import (
     Duration,
     RemovalPolicy,
     Stack,
+)
+from aws_cdk import (
     aws_apigateway as apigw,
+)
+from aws_cdk import (
     aws_dynamodb as dynamodb,
+)
+from aws_cdk import (
     aws_lambda as _lambda,
+)
+from aws_cdk import (
     aws_lambda_event_sources as lambda_events,
+)
+from aws_cdk import (
     aws_secretsmanager as secretsmanager,
+)
+from aws_cdk import (
     aws_sqs as sqs,
 )
+from build_asset import build
 from constructs import Construct
 
 
@@ -17,18 +30,27 @@ class SentinelPayStack(Stack):
     def __init__(self, scope: Construct, construct_id: str, **kwargs) -> None:
         super().__init__(scope, construct_id, **kwargs)
 
+        live = self.node.try_get_context("peyLive") == "true"
+        retention = RemovalPolicy.RETAIN if live else RemovalPolicy.DESTROY
         table = dynamodb.Table(
             self,
             "SentinelPayTable",
-            partition_key=dynamodb.Attribute(name="PK", type=dynamodb.AttributeType.STRING),
+            partition_key=dynamodb.Attribute(
+                name="PK", type=dynamodb.AttributeType.STRING
+            ),
             sort_key=dynamodb.Attribute(name="SK", type=dynamodb.AttributeType.STRING),
+            stream=dynamodb.StreamViewType.NEW_AND_OLD_IMAGES,
             billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
-            removal_policy=RemovalPolicy.DESTROY,
+            removal_policy=retention,
         )
         table.add_global_secondary_index(
             index_name="GSI1",
-            partition_key=dynamodb.Attribute(name="GSI1PK", type=dynamodb.AttributeType.STRING),
-            sort_key=dynamodb.Attribute(name="GSI1SK", type=dynamodb.AttributeType.STRING),
+            partition_key=dynamodb.Attribute(
+                name="GSI1PK", type=dynamodb.AttributeType.STRING
+            ),
+            sort_key=dynamodb.Attribute(
+                name="GSI1SK", type=dynamodb.AttributeType.STRING
+            ),
         )
 
         dlq = sqs.Queue(self, "WooSyncDlq", retention_period=Duration.days(7))
@@ -42,20 +64,22 @@ class SentinelPayStack(Stack):
         secret = secretsmanager.Secret(
             self,
             "MerchantBindingsSecret",
-            secret_name="sentinelpay/dev/merchants",
+            secret_name="sentinelpay/" + ("live" if live else "dev") + "/merchants",
             generate_secret_string=secretsmanager.SecretStringGenerator(
-                secret_string_template='{"api_keys":{},"bindings":{},"woo_callbacks":{}}',
+                secret_string_template='{"api_keys":{},"bindings":{},"merchants":{}}',
                 generate_string_key="_bootstrap",
             ),
-            removal_policy=RemovalPolicy.DESTROY,
+            removal_policy=retention,
         )
 
         common_env = {
             "TABLE_NAME": table.table_name,
             "SECRET_ARN": secret.secret_arn,
             "WOO_SYNC_QUEUE_URL": woo_queue.queue_url,
-            "PEY_MOCK_MODE": "true",
+            "PEY_MOCK_MODE": "false" if live else "true",
         }
+
+        asset = _lambda.Code.from_asset(build())
 
         def make_fn(fn_id: str, handler: str) -> _lambda.Function:
             fn = _lambda.Function(
@@ -63,21 +87,41 @@ class SentinelPayStack(Stack):
                 fn_id,
                 runtime=_lambda.Runtime.PYTHON_3_12,
                 handler=handler,
-                code=_lambda.Code.from_asset("../core"),
+                code=asset,
                 timeout=Duration.seconds(15),
                 environment=common_env,
             )
-            table.grant_read_write_data(fn)
-            secret.grant_read(fn)
             return fn
 
         payments_fn = make_fn("PaymentsHandler", "handlers.payments.lambda_handler")
         webhooks_fn = make_fn("WebhooksHandler", "handlers.webhooks.lambda_handler")
-        redemptions_fn = make_fn("RedemptionsHandler", "handlers.redemptions.lambda_handler")
-        outbox_fn = make_fn("OutboxWorkerHandler", "handlers.outbox_worker.lambda_handler")
+        redemptions_fn = make_fn(
+            "RedemptionsHandler", "handlers.redemptions.lambda_handler"
+        )
+        outbox_fn = make_fn(
+            "OutboxWorkerHandler", "handlers.outbox_worker.lambda_handler"
+        )
 
-        woo_queue.grant_send_messages(webhooks_fn)
-        outbox_fn.add_event_source(lambda_events.SqsEventSource(woo_queue, batch_size=5))
+        screen_fn = make_fn("Screen", "dashboard.screen.lambda_handler")
+        staff_fn = make_fn("Staff", "dashboard.staff.lambda_handler")
+        relay_fn = make_fn("StreamRelay", "handlers.outbox_worker.enqueue")
+        for fn in (payments_fn, webhooks_fn, redemptions_fn, outbox_fn, staff_fn):
+            table.grant_read_write_data(fn)
+            secret.grant_read(fn)
+        table.grant_read_data(screen_fn)
+        secret.grant_read(screen_fn)
+        relay_fn.add_event_source(
+            lambda_events.DynamoEventSource(
+                table,
+                starting_position=_lambda.StartingPosition.TRIM_HORIZON,
+                batch_size=10,
+                bisect_batch_on_error=True,
+            )
+        )
+        woo_queue.grant_send_messages(relay_fn)
+        outbox_fn.add_event_source(
+            lambda_events.SqsEventSource(woo_queue, batch_size=5)
+        )
 
         api = apigw.RestApi(
             self,
@@ -88,15 +132,24 @@ class SentinelPayStack(Stack):
 
         payments_res = api.root.add_resource("payments")
         payments_res.add_method("POST", apigw.LambdaIntegration(payments_fn))
-        payments_res.add_resource("{id}").add_method("GET", apigw.LambdaIntegration(payments_fn))
-
-        api.root.add_resource("events").add_resource("pey").add_resource("{binding}").add_method(
-            "POST", apigw.LambdaIntegration(webhooks_fn)
+        payments_res.add_resource("{id}").add_method(
+            "GET", apigw.LambdaIntegration(payments_fn)
         )
 
-        api.root.add_resource("orders").add_resource("{id}").add_resource("redemptions").add_method(
+        api.root.add_resource("events").add_resource("pey").add_resource(
+            "{binding}"
+        ).add_method("POST", apigw.LambdaIntegration(webhooks_fn))
+
+        api.root.add_resource("fulfillment").add_resource("redeem").add_method(
             "POST", apigw.LambdaIntegration(redemptions_fn)
         )
+
+        api.root.add_resource("pay").add_resource("{id}").add_method(
+            "GET", apigw.LambdaIntegration(screen_fn)
+        )
+        staff = api.root.add_resource("staff")
+        for method in ("GET", "POST"):
+            staff.add_method(method, apigw.LambdaIntegration(staff_fn))
 
         CfnOutput(self, "ApiBaseUrl", value=api.url)
         CfnOutput(self, "MerchantSecretArn", value=secret.secret_arn)

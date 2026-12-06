@@ -1,0 +1,21 @@
+services:
+  integration:
+    build:
+      context: ../..
+      dockerfile: integrations/woocommerce/dev/full-stack.Dockerfile
+    ports: ["127.0.0.1:18969:18969"]
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:18969/v1/staff', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  wordpress:
+    environment:
+      SP_FULL_API: http://integration:18969
+    volumes:
+      - ./dev/studio-integrated.php:/var/www/html/wp-content/mu-plugins/studio-integrated.php:ro
+  cli:
+    environment:
+      SP_FULL_API: http://integration:18969
+    volumes:
+      - ./dev/studio-integrated.php:/var/www/html/wp-content/mu-plugins/studio-integrated.php:ro

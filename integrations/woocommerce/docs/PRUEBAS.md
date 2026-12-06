@@ -90,3 +90,17 @@ La tienda quedó abierta en sandbox. El laboratorio simula los cobros y el naveg
 ### Integración de la rama feature/parte-b
 
 Desde integrations/woocommerce pasaron el protocolo PHP, el contrato del simulador y la comprobación de sintaxis del plugin. El empaquetador reprodujo el SHA-256 de la entrega probada en Studio. Las compras en navegador corresponden a la ejecución en Studio descrita arriba. El flujo de GitHub Actions usa esta carpeta como directorio de trabajo.
+
+### Integración de A, B y C · 6 de diciembre de 2026
+
+Se ejecutaron los handlers del backend, la pantalla QR y el panel de canje junto con el ZIP instalado en Studio. MariaDB, WooCommerce y ambos navegadores de compra utilizaron sus recorridos normales. Moto proporcionó DynamoDB, stream, SQS y Secrets Manager. El emisor de pruebas firmó un aviso con el formato público de Pey; el backend verificó los datos del pago y envió su propio callback HMAC al sitio.
+
+| Recorrido | Evidencia local |
+|---|---|
+| Checkout clásico → pantalla QR → aviso → WooCommerce → canje | Pedido 24 en processing, transacción pay_a918de344eed4fdaa8018123f7aeedc9; un canje confirmado y el segundo rechazado |
+| Checkout Blocks → pantalla QR → aviso → WooCommerce → canje | Pedido 25 en processing, transacción pay_dd2e77721c4449388dd0edf56cc002cd; un canje confirmado y el segundo rechazado |
+| Handler real de A con contrato B | Se comprobó alta, repetición, conflicto de clave, rechazo de firma, comercio/cuenta e importe, aviso firmado, token y canje |
+| Conector de producción | Validación local de URL, cuerpo y respuesta del POST de Pey con transporte sustituido; cero cargos reales |
+| Infraestructura | CDK generó la plantilla de la pila de desarrollo (siete Lambda, dos fuentes de eventos). Configuración combinada de Compose y contrato OpenAPI válidos |
+
+En la primera prueba de Blocks se detectó un acceso incorrecto al resultado de pago en el puente de desarrollo. Se corrigió y se repitieron los dos recorridos. Las acciones de prueba de WooCommerce con cobros de ejecuciones anteriores pueden mostrar 404 cuando el emulador se reinicia. Para reproducir usa pedidos nuevos. Consulte docs/INTEGRACION.md en la raíz. El despliegue en AWS, la compra bancaria y la configuración de una demo pública requieren autorización y validación separadas.

@@ -6,7 +6,7 @@ const { chromium } = require('playwright');
     try {
         const page = await browser.newPage({ locale: 'en-US' });
         page.setDefaultTimeout(25000);
-        await page.route('https://screen.sentinel.invalid/pay/**', route =>
+        if (!process.env.SP_FULL_STACK) await page.route('https://screen.sentinel.invalid/pay/**', route =>
             route.fulfill({ contentType: 'text/html', body: '<h1>Simulación local del destino de C</h1>' }));
         await page.goto(base + '/?add-to-cart=' + product);
         await page.goto(base + '/?page_id=' + pageId);
@@ -34,6 +34,10 @@ const { chromium } = require('playwright');
                 await fill('#billing-' + key, value);
             }
             await page.getByRole('button', {name:/place order/i}).click();
+        }
+        if (process.env.SP_FULL_STACK) {
+            await require('./full-browser.cjs')(browser, page, type);
+            return;
         }
         await page.waitForURL(/^https:\/\/screen\.sentinel\.invalid\/pay\/mock_[0-9a-f]+$/);
         console.log('PASS ' + type + ' browser checkout redirects to sandbox payment screen');

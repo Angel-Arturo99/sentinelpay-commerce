@@ -1,4 +1,3 @@
-import hmac
 import time
 import uuid
 
@@ -10,6 +9,7 @@ from contract import (
     key,
     lookup,
     merchant,
+    operator_id,
     profile,
     response,
     table,
@@ -23,10 +23,10 @@ def lambda_handler(event, context):
     if not account:
         return response(401, {"error": "unauthorized"})
     mid = account["merchant_id"]
-    staff = profile(cfg, mid).get("staff_token", "")
-    if not staff or not hmac.compare_digest(
-        staff, headers(event).get("x-staff-token", "")
-    ):
+    operator = operator_id(
+        profile(cfg, mid), headers(event).get("x-staff-token"), account["mode"]
+    )
+    if not operator:
         return response(403, {"error": "staff_required"})
     try:
         data = body(event)
@@ -48,18 +48,22 @@ def lambda_handler(event, context):
         return response(409, {"error": "unavailable"})
     if not verify_token_hash(token, item["redemptionTokenHash"]):
         return response(403, {"error": "invalid_token"})
+    now = int(time.time())
+    if item["tokenExpiresAt"] < now:
+        return response(410, {"error": "token_expired"})
     folio = "CANJE-" + uuid.uuid4().hex[:12].upper()
     try:
         table.update_item(
             Key=key(mid, item["orderId"]),
-            UpdateExpression="SET fulfillmentStatus=:done, redemptionFolio=:folio",
+            UpdateExpression="SET fulfillmentStatus=:done, redemptionFolio=:folio, redeemedAt=:now, redeemedBy=:operator",
             ConditionExpression="fulfillmentStatus=:available AND paymentStatus=:paid AND tokenExpiresAt >= :now",
             ExpressionAttributeValues={
                 ":done": "canjeada",
                 ":folio": folio,
                 ":available": "disponible",
                 ":paid": "confirmado",
-                ":now": int(time.time()),
+                ":now": now,
+                ":operator": operator,
             },
         )
     except ClientError as exc:

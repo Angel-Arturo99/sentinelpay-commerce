@@ -20,7 +20,7 @@ jobs:
         with:
           node-version: '22'
       - run: find sentinelpay-woocommerce tests dev -name '*.php' -print0 | xargs -0 -n1 php -l
-      - run: php tests/protocol.php && python3 tests/mock_contract.py
+      - run: php tests/protocol.php && php tests/cache.php && python3 tests/mock_contract.py
       - run: npx --yes @redocly/cli@2.13.0 lint contracts/openapi.json --extends spec
       - run: bash dev/setup.sh
       - run: docker compose run --rm -T cli eval-file /project/tests/integration.php

@@ -4,6 +4,7 @@ import re
 import secrets
 import time
 import uuid
+from datetime import UTC, datetime
 
 from botocore.exceptions import ClientError
 from contract import (
@@ -22,6 +23,43 @@ from contract import (
 from payments.pey_adapter import create_codi_charge
 
 
+def review_creation(item):
+    table.put_item(
+        Item={
+            "PK": item["PK"],
+            "SK": "REVIEW#creation_" + item["paymentId"],
+            "orderId": item["orderId"],
+            "reason": "ambiguous_creation",
+        }
+    )
+
+
+def expire_if_due(item):
+    if item["paymentStatus"] != "pendiente" or datetime.fromisoformat(
+        item["expiresAt"]
+    ) > datetime.now(UTC):
+        return item
+    k = key(item["merchant_id"], item["orderId"])
+    try:
+        return table.update_item(
+            Key=k,
+            ConditionExpression="paymentStatus=:pending AND expiresAt=:expiry",
+            UpdateExpression="SET paymentStatus=:expired, noticeId=:notice, wooSyncStatus=:sync",
+            ExpressionAttributeValues={
+                ":pending": "pendiente",
+                ":expiry": item["expiresAt"],
+                ":expired": "expirado",
+                ":notice": "expiry_" + item["paymentId"],
+                ":sync": "pendiente",
+            },
+            ReturnValues="ALL_NEW",
+        )["Attributes"]
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+            raise
+        return table.get_item(Key=k, ConsistentRead=True)["Item"]
+
+
 def lambda_handler(event, context):
     cfg = config()
     account = merchant(event, cfg)
@@ -36,7 +74,7 @@ def lambda_handler(event, context):
         item = lookup((event.get("pathParameters") or {}).get("id"))
         if not item or (item.get("merchant_id"), item.get("mode")) != (mid, mode):
             return response(404, {"error": "unknown_payment"})
-        return response(200, public_payment(item))
+        return response(200, public_payment(expire_if_due(item)))
     if event.get("httpMethod") != "POST":
         return response(405, {"error": "method"})
     try:
@@ -79,28 +117,45 @@ def lambda_handler(event, context):
         "ticketHash": hashlib.sha256(ticket.encode()).hexdigest(),
         "checkout_url": base + "/" + pid + "?t=" + ticket,
     }
-    # Reserve the key permanently before contacting the provider; conditional order write serializes rival keys.
+    reservation = {**idem_key, "orderId": order, "amountMinor": amount, "mode": mode}
     try:
-        table.put_item(
-            Item={**idem_key, "orderId": order, "amountMinor": amount, "mode": mode},
-            ConditionExpression="attribute_not_exists(PK)",
+        # Matching legacy reservations may be completed in the same atomic write.
+        table.meta.client.transact_write_items(
+            TransactItems=[
+                {
+                    "Put": {
+                        "TableName": table.name,
+                        "Item": reservation,
+                        "ConditionExpression": "attribute_not_exists(PK) OR (orderId=:o AND amountMinor=:a AND #m=:m)",
+                        "ExpressionAttributeNames": {"#m": "mode"},
+                        "ExpressionAttributeValues": {
+                            ":o": order,
+                            ":a": amount,
+                            ":m": mode,
+                        },
+                    }
+                },
+                {
+                    "Put": {
+                        "TableName": table.name,
+                        "Item": item,
+                        "ConditionExpression": "attribute_not_exists(PK)",
+                    }
+                },
+            ]
         )
     except ClientError as exc:
-        if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+        if exc.response["Error"]["Code"] != "TransactionCanceledException":
             raise
-        saved = table.get_item(Key=idem_key, ConsistentRead=True)["Item"]
-        if (saved.get("orderId"), saved.get("amountMinor"), saved.get("mode")) != (
-            order,
-            amount,
-            mode,
+        saved = table.get_item(Key=idem_key, ConsistentRead=True).get("Item")
+        if saved and any(
+            saved.get(name) != reservation[name]
+            for name in ("orderId", "amountMinor", "mode")
         ):
             return response(409, {"error": "key_conflict"})
-    try:
-        table.put_item(Item=item, ConditionExpression="attribute_not_exists(PK)")
-    except ClientError as exc:
-        if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
-            raise
-        item = table.get_item(Key=k, ConsistentRead=True)["Item"]
+        item = table.get_item(Key=k, ConsistentRead=True).get("Item")
+        if not item:
+            return response(503, {"error": "creation_pending"})
         if (
             item.get("idempotency") != idem
             or item.get("mode") != mode
@@ -108,8 +163,11 @@ def lambda_handler(event, context):
         ):
             return response(409, {"error": "order_conflict"})
         if item["paymentStatus"] != "creando":
-            return response(200, public_payment(item))
+            return response(200, public_payment(expire_if_due(item)))
         if mode == "production":
+            if item["lease"] > now:
+                return response(503, {"error": "creation_pending"})
+            review_creation(item)
             # The published Pey QR contract provides no retry key. A lost
             # response must be reconciled before another QR can be issued.
             return response(503, {"error": "provider_reconciliation_required"})
@@ -133,21 +191,31 @@ def lambda_handler(event, context):
             order, amount, "MXN", site.get("pey", {}), item["paymentId"], mode
         )
     except (OSError, ValueError, KeyError):
+        if mode == "production":
+            review_creation(item)
         return response(503, {"error": "provider_reconciliation_required"})
-    result = table.update_item(
-        Key=k,
-        UpdateExpression="SET paymentStatus=:p, GSI1PK=:g, GSI1SK=:s, providerChargeId=:c, qrPayload=:q, expiresAt=:e",
-        ConditionExpression="paymentStatus=:creating AND lease=:lease",
-        ExpressionAttributeValues={
-            ":p": "pendiente",
-            ":creating": "creando",
-            ":lease": now + 30,
-            ":g": "PAYMENT#" + item["paymentId"],
-            ":s": "CHARGE#" + charge["providerChargeId"],
-            ":c": charge["providerChargeId"],
-            ":q": charge["qrPayload"],
-            ":e": charge["expiresAt"],
-        },
-        ReturnValues="ALL_NEW",
-    )
+    try:
+        result = table.update_item(
+            Key=k,
+            UpdateExpression="SET paymentStatus=:p, GSI1PK=:g, GSI1SK=:s, providerChargeId=:c, qrPayload=:q, expiresAt=:e",
+            ConditionExpression="paymentStatus=:creating AND lease=:lease",
+            ExpressionAttributeValues={
+                ":p": "pendiente",
+                ":creating": "creando",
+                ":lease": now + 30,
+                ":g": "PAYMENT#" + item["paymentId"],
+                ":s": "CHARGE#" + charge["providerChargeId"],
+                ":c": charge["providerChargeId"],
+                ":q": charge["qrPayload"],
+                ":e": charge["expiresAt"],
+            },
+            ReturnValues="ALL_NEW",
+        )
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+            raise
+        current = table.get_item(Key=k, ConsistentRead=True)["Item"]
+        if current["paymentStatus"] == "creando":
+            return response(503, {"error": "creation_pending"})
+        return response(200, public_payment(expire_if_due(current)))
     return response(201, public_payment(result["Attributes"]))

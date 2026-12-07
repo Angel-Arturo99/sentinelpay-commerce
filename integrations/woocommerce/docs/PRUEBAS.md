@@ -104,3 +104,20 @@ Se ejecutaron los handlers del backend, la pantalla QR y el panel de canje junto
 | Infraestructura | CDK generó la plantilla de la pila de desarrollo (siete Lambda, dos fuentes de eventos). Configuración combinada de Compose y contrato OpenAPI válidos |
 
 En la primera prueba de Blocks se detectó un acceso incorrecto al resultado de pago en el puente de desarrollo. Se corrigió y se repitieron los dos recorridos. Las acciones de prueba de WooCommerce con cobros de ejecuciones anteriores pueden mostrar 404 cuando el emulador se reinicia. Para reproducir usa pedidos nuevos. Consulte docs/INTEGRACION.md en la raíz. El despliegue en AWS, la compra bancaria y la configuración de una demo pública requieren autorización y validación separadas.
+
+### Correcciones de auditoría · 6 de diciembre de 2026
+
+Rama local `integration/flujo-sentinelpay`. ZIP verificado en dos empaquetados con SHA-256 `0c1a8af5ed6d901a61ba59a8c102c974d75f679dd0eec1236e2c5542861b350e`. El empaquetador comprobó los siete archivos permitidos, sus bytes y el CRC.
+
+| Comprobación | Resultado de esta revisión |
+|---|---|
+| SP-01, SP-02 | Ante timeout simulado en producción se llamó al proveedor una vez por intento. Se probaron recuperación por aviso firmado, recuperación del QR original por operador, cierre con evidencia de ausencia de cobro y revisión de abono tras el cierre. GET autenticado devuelve expired al consultar el QR vencido. |
+| SP-03 | Protocolo PHP y prueba de capacidades de caché aprobados. Se comprobó rechazo seguro, opción explícita de caché dedicada y preferencia por flush_runtime. Sin prueba con un drop-in comercial Redis/Memcached. |
+| SP-04, SP-08 | La sustitución del lease devolvió 503 controlado y un reintento sandbox completó el mismo intento. Un conflicto de pedido dejó sin crear la reserva rival. |
+| SP-05, SP-06, SP-09 | Un lote mixto reintentó solo el mensaje fallido. El 409 del plugin pasó a revisión. Un segundo abono conservó la transacción original. Se verificaron la emisión SNS ante INSERT de revisión, el rechazo de una respuesta no JSON y el rechazo del evento demo sin identidad. |
+| SP-07 | El bloqueo ya existe en la entrada de checkout. La prueba funcional comprobó la misma respuesta al repetir y una sola llamada a payment_complete al repetir los callbacks. |
+| SP-10 | Código vencido válido devuelve 410. Canje válido registra fecha y operador. Se verificaron identidad individual y compatibilidad con la clave compartida en sandbox. |
+| WordPress Studio | Instalación desde este ZIP y activación correctas. Checkout clásico y Blocks pasaron en Edge con pantalla QR, pago de prueba y canje único. HPOS, integración y recuperación pasaron por WP-CLI (10 y 7 comprobaciones). Los recorridos de navegador usaron el servicio de demostración que ya estaba en ejecución. La revisión del backend se probó por separado con Moto. |
+| Herramientas | Seis pruebas de contrato Python, una del simulador independiente, protocolo PHP, prueba PHP de caché, sintaxis de PHP y JS, Ruff, Redocly y síntesis CDK de desarrollo aprobados. La plantilla incluye ReportBatchItemFailures. |
+
+Compose validó la configuración. El motor Docker no estaba disponible; en esta revisión no se ejecutaron el arranque de contenedores ni el guion de carrera entre dos procesos de ese laboratorio. La CI se actualizó para ejecutar también la prueba de caché. No se ejecutó CI remota para estos cambios locales. El despliegue, la entrega SNS a un suscriptor real y el cobro con Pey siguen pendientes de autorización y pruebas de staging.

@@ -42,6 +42,7 @@ El simulador usa una base SQLite propia y datos ficticios. La tienda local utili
 
 ```bash
 php tests/protocol.php
+php tests/cache.php
 python3 tests/mock_contract.py
 npm install --no-save playwright@1.56.1
 npx playwright install chromium

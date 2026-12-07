@@ -59,7 +59,8 @@ def lambda_handler(event, context):
         ext = meta.get("externalMetadata", {}) if isinstance(meta, dict) else {}
         if (
             not isinstance(ext, dict)
-            or not notice.get("transactionId")
+            or not isinstance(notice.get("transactionId"), str)
+            or not notice["transactionId"]
             or notice.get("apiKeyId") != bind.get("api_key_id")
             or not bind.get("api_key_id")
         ):
@@ -73,12 +74,14 @@ def lambda_handler(event, context):
             "charge_id": notice.get("codiQrId"),
         }
     else:
+        if not bind.get("api_key_id") or notice.get("apiKeyId") != bind["api_key_id"]:
+            return response(409, {"error": "provider_identity"})
         data = notice.get("data")
     if not isinstance(data, dict) or not isinstance(data.get("reference"), str):
         return response(400, {"error": "invalid_reference"})
     k = key(mid, data["reference"])
     item = table.get_item(Key=k, ConsistentRead=True).get("Item")
-    if not item or item.get("paymentStatus") == "creando":
+    if not item:
         return response(503, {"error": "order_not_ready"})
     if item.get("mode") != mode or data.get("payment_id") != item.get("paymentId"):
         return response(409, {"error": "environment_mismatch"})
@@ -92,19 +95,48 @@ def lambda_handler(event, context):
         )
     except (InvalidOperation, ValueError, TypeError):
         ok = False
+    recovering = (
+        item["paymentStatus"] == "creando"
+        and notice["type"] == "codi.qr.payment_received"
+    )
+    closed_without_charge = (
+        item["paymentStatus"] == "fallido" and item.get("GSI1SK") == "CLOSED"
+    )
     if (
         not ok
         or not bind.get("beneficiary")
-        or data.get("charge_id") != item.get("providerChargeId")
+        or not isinstance(data.get("charge_id"), str)
+        or not data["charge_id"]
+        or (
+            not recovering
+            and not closed_without_charge
+            and data["charge_id"] != item.get("providerChargeId")
+        )
     ):
         return response(409, {"error": "charge_mismatch"})
     state = states[notice["type"]]
-    if item["paymentStatus"] != "pendiente":
+    if state == "confirmado" and item["paymentStatus"] in ("fallido", "expirado"):
+        table.put_item(
+            Item={
+                "PK": item["PK"],
+                "SK": "REVIEW#" + notice["transactionId"],
+                "reason": "late_payment",
+                "orderId": item["orderId"],
+            }
+        )
+        return response(200, {"accepted": True})
+    if not recovering and item["paymentStatus"] != "pendiente":
         return acknowledge_existing(item, state, notice)
     fields = {
         "paymentStatus": state,
         "noticeId": hashlib.sha256(h["webhook-id"].encode()).hexdigest(),
     }
+    if recovering:
+        fields.update(
+            providerChargeId=data["charge_id"],
+            GSI1PK="PAYMENT#" + item["paymentId"],
+            GSI1SK="CHARGE#" + data["charge_id"],
+        )
     if state == "confirmado":
         fields.update(
             fulfillmentStatus="disponible",
@@ -113,7 +145,7 @@ def lambda_handler(event, context):
             redemptionTokenHash=hashlib.sha256(pickup(item, cfg).encode()).hexdigest(),
         )
     values = {":" + name: value for name, value in fields.items()}
-    values[":pending"] = "pendiente"
+    values[":pending"] = item["paymentStatus"]
     try:
         table.update_item(
             Key=k,
@@ -125,6 +157,8 @@ def lambda_handler(event, context):
         if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
             raise
         current = table.get_item(Key=k, ConsistentRead=True)["Item"]
+        if current["paymentStatus"] != item["paymentStatus"]:
+            return response(503, {"error": "retry_transition"})
         return acknowledge_existing(current, state, notice)
     # The DynamoDB stream persists this state transition alongside the update.
     return response(200, {"accepted": True})

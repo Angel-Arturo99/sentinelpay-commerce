@@ -19,6 +19,7 @@ from aws_cdk import (
 from aws_cdk import (
     aws_secretsmanager as secretsmanager,
 )
+from aws_cdk import aws_sns as sns
 from aws_cdk import (
     aws_sqs as sqs,
 )
@@ -118,9 +119,15 @@ class SentinelPayStack(Stack):
                 bisect_batch_on_error=True,
             )
         )
+        reviews = sns.Topic(self, "ReviewNotifications")
+        reviews.grant_publish(relay_fn)
+        relay_fn.add_environment("REVIEW_TOPIC_ARN", reviews.topic_arn)
+        CfnOutput(self, "ReviewTopicArn", value=reviews.topic_arn)
         woo_queue.grant_send_messages(relay_fn)
         outbox_fn.add_event_source(
-            lambda_events.SqsEventSource(woo_queue, batch_size=5)
+            lambda_events.SqsEventSource(
+                woo_queue, batch_size=1, report_batch_item_failures=True
+            )
         )
 
         api = apigw.RestApi(

@@ -6,6 +6,10 @@ function log_fault( Fault $error, $id ): void {
     wc_get_logger()->warning( $error->getMessage(), [ 'source' => 'sentinelpay', 'order_id' => (int) $id ] );
 }
 
+function dedicated_cache_fallback(): bool {
+    return defined( 'SENTINELPAY_DEDICATED_CACHE_FLUSH' ) && SENTINELPAY_DEDICATED_CACHE_FLUSH === true;
+}
+
 function locked( $id, callable $operation ) {
     global $wpdb;
     // Named locks are connection-scoped and shared by PHP workers on the primary.
@@ -16,7 +20,8 @@ function locked( $id, callable $operation ) {
     try {
         // WooCommerce or another hook may already have loaded this order before
         // our worker obtained the lock. Drop this request's stale cache first.
-        if ( ! wp_cache_supports( 'flush_runtime' ) || ! wp_cache_flush_runtime() ) {
+        $fresh = wp_cache_supports( 'flush_runtime' ) ? wp_cache_flush_runtime() : ( dedicated_cache_fallback() && wp_cache_flush() );
+        if ( ! $fresh ) {
             throw new Fault( 'runtime_cache_unavailable' );
         }
         $order = wc_get_order( $id );

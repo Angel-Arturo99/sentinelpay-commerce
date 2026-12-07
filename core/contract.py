@@ -72,6 +72,18 @@ def profile(cfg, merchant_id):
     return cfg.get("merchants", {}).get(merchant_id, {})
 
 
+def operator_id(site, credential, mode):
+    if not isinstance(credential, str) or not credential:
+        return None
+    candidates = site.get("staff_tokens", {})
+    if mode == "sandbox" and not candidates and site.get("staff_token"):
+        candidates = {"shared_legacy": site["staff_token"]}
+    for operator, token in candidates.items():
+        if token and hmac.compare_digest(token.encode(), credential.encode()):
+            return operator
+    return None
+
+
 def pickup(item, cfg):
     secret = profile(cfg, item["merchant_id"])["pickup_secret"]
     if len(secret) < 32:

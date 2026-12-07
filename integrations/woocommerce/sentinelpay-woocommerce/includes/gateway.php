@@ -7,6 +7,9 @@ final class Gateway extends \WC_Payment_Gateway {
         $this->id = 'sentinelpay';
         $this->method_title = 'SentinelPay Commerce';
         $this->method_description = __( 'Configura el perfil del comercio en wp-config.php y selecciona el entorno correspondiente.', 'sentinelpay-woocommerce' );
+        if ( ! wp_cache_supports( 'flush_runtime' ) && ! dedicated_cache_fallback() ) {
+            $this->method_description .= ' ' . __( 'SentinelPay requiere una caché compatible con flush_runtime para sincronizar pedidos. El método está deshabilitado.', 'sentinelpay-woocommerce' );
+        }
         $this->supports = [ 'products' ];
         $this->form_fields = [
             'enabled' => [ 'title' => __( 'Activar SentinelPay', 'sentinelpay-woocommerce' ), 'type' => 'checkbox', 'default' => 'no' ],
@@ -23,7 +26,7 @@ final class Gateway extends \WC_Payment_Gateway {
     public function is_available() {
         try {
             profile( $this->get_option( 'mode', 'sandbox' ) );
-            return parent::is_available() && get_woocommerce_currency() === 'MXN';
+            return ( wp_cache_supports( 'flush_runtime' ) || dedicated_cache_fallback() ) && parent::is_available() && get_woocommerce_currency() === 'MXN';
         } catch ( Fault $e ) {
             return false;
         }

@@ -74,7 +74,7 @@
     "/v1/payments/{id}": {
       "get": {
         "operationId": "getPayment",
-        "description": "Lectura autoritativa con aislamiento por comercio y entorno. Estados terminales inmutables.",
+        "description": "Consulta autenticada. Tras vencer el QR, A cierra el pago pendiente y devuelve expired. Un abono posterior al cierre queda en revisión operativa.",
         "parameters": [
           {
             "name": "id",
@@ -164,6 +164,9 @@
           },
           "default": {
             "description": "Error de validación, autorización, conflicto o indisponibilidad"
+          },
+          "410": {
+            "description": "El token presentado es correcto y ha vencido (token_expired)."
           }
         }
       }

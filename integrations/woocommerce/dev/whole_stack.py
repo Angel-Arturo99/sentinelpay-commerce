@@ -92,6 +92,9 @@ def provision():
         Name="demo", SecretString=json.dumps(config)
     )["ARN"]
     os.environ.update(TABLE_NAME=table.name, SECRET_ARN=arn, WOO_SYNC_QUEUE_URL=queue)
+    os.environ["REVIEW_TOPIC_ARN"] = boto3.client("sns").create_topic(
+        Name="demo-reviews"
+    )["TopicArn"]
     return cloud, table.latest_stream_arn
 
 
@@ -119,9 +122,16 @@ def deliveries(arn):
             for message in sqs.receive_message(QueueUrl=queue, VisibilityTimeout=3).get(
                 "Messages", []
             ):
-                outbox_worker.lambda_handler(
-                    {"Records": [{"body": message["Body"]}]}, None
+                result = outbox_worker.lambda_handler(
+                    {
+                        "Records": [
+                            {"messageId": message["MessageId"], "body": message["Body"]}
+                        ]
+                    },
+                    None,
                 )
+                if result["batchItemFailures"]:
+                    continue
                 sqs.delete_message(
                     QueueUrl=queue, ReceiptHandle=message["ReceiptHandle"]
                 )

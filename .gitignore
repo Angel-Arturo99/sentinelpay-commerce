@@ -12,6 +12,7 @@ dist/
 core/*
 !core/__init__.py
 !core/contract.py
+!core/reconcile_creation.py
 !core/requirements.txt
 !core/handlers/
 !core/payments/

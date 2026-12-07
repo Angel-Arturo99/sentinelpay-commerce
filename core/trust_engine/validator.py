@@ -1,7 +1,6 @@
 import hashlib
 import hmac
-import secrets
-import time
+
 from standardwebhooks.webhooks import Webhook, WebhookVerificationError
 
 
@@ -23,20 +22,13 @@ def validate_payment_match(
     if currency != "MXN":
         return False, f"Moneda inválida: {currency}"
     if expected_minor != received_minor:
-        return False, f"Discrepancia de importe: esperado {expected_minor}, recibido {received_minor}"
+        return (
+            False,
+            f"Discrepancia de importe: esperado {expected_minor}, recibido {received_minor}",
+        )
     if expected_beneficiary and received_beneficiary != expected_beneficiary:
         return False, "Beneficiario no coincide con el comercio"
     return True, "OK"
-
-
-def generate_redemption_token(ttl_seconds: int = 86400) -> dict:
-    raw_token = f"sp_pick_{secrets.token_urlsafe(24)}"
-    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
-    return {
-        "raw_token": raw_token,
-        "token_hash": token_hash,
-        "expires_at": int(time.time()) + ttl_seconds,
-    }
 
 
 def verify_token_hash(raw_token: str, stored_hash: str) -> bool:

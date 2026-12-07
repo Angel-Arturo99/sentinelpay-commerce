@@ -1,10 +1,9 @@
 import base64
-import hmac
 import json
 from html import escape
 from urllib.parse import parse_qs
 
-from contract import config, lookup, profile
+from contract import config, lookup, operator_id, profile
 from handlers import redemptions
 
 from dashboard.screen import html
@@ -31,8 +30,8 @@ def lambda_handler(event, context):
     form = {k: v[0] for k, v in parse_qs(raw).items()}
     cfg = config()
     for bearer, account in cfg.get("api_keys", {}).items():
-        staff = profile(cfg, account["merchant_id"]).get("staff_token", "")
-        if staff and hmac.compare_digest(staff, form.get("staff", "")):
+        staff = form.get("staff", "")
+        if operator_id(profile(cfg, account["merchant_id"]), staff, account["mode"]):
             break
     else:
         return page(403, "Clave del personal incorrecta.")

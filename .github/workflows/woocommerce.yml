@@ -1,0 +1,41 @@
+name: Módulo B
+on:
+  push:
+    paths: ['integrations/woocommerce/**', 'core/**', 'dashboard/**', 'tests/unit/**', 'infrastructure/**', '.github/workflows/woocommerce.yml']
+  pull_request:
+    paths: ['integrations/woocommerce/**', 'core/**', 'dashboard/**', 'tests/unit/**', 'infrastructure/**', '.github/workflows/woocommerce.yml']
+  workflow_dispatch:
+defaults:
+  run:
+    working-directory: integrations/woocommerce
+permissions:
+  contents: read
+jobs:
+  shop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: find sentinelpay-woocommerce tests dev -name '*.php' -print0 | xargs -0 -n1 php -l
+      - run: php tests/protocol.php && php tests/cache.php && python3 tests/mock_contract.py
+      - run: npx --yes @redocly/cli@2.13.0 lint contracts/openapi.json --extends spec
+      - run: bash dev/setup.sh
+      - run: docker compose run --rm -T cli eval-file /project/tests/integration.php
+      - run: docker compose run --rm -T cli eval-file /project/tests/recovery.php
+      - run: python3 tests/race.py
+      - run: npm install --no-save playwright@1.56.1 && npx playwright install --with-deps chromium
+      - run: bash dev/browser.sh
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r dev/full-stack-requirements.txt
+      - run: python ../../tests/unit/test_checkout_contract.py
+      - run: docker compose -f compose.yaml -f compose.full.yaml up --build -d --wait
+      - run: SP_FULL_STACK="$(command -v python)" bash dev/browser.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sentinelpay-woocommerce
+          path: integrations/woocommerce/dist/

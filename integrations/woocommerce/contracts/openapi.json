@@ -1,0 +1,445 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "SentinelPay Commerce · contrato provisional A/B/C",
+    "version": "0.1.0",
+    "description": "API privada propuesta. Backend y canje pertenecen a A. Callback en el origen de WordPress. Solo ejemplos ficticios."
+  },
+  "servers": [
+    {
+      "url": "https://api.example.invalid"
+    }
+  ],
+  "security": [
+    {
+      "merchantBearer": []
+    }
+  ],
+  "paths": {
+    "/v1/payments": {
+      "post": {
+        "operationId": "createPayment",
+        "description": "Clave estable por intento, alcance comercio y entorno. La misma clave y cuerpo devuelve el mismo pago, incluso tras timeout. Cuerpo distinto devuelve 409.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Create"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Operación confirmada",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Payment"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Operación confirmada",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Payment"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error de validación, autorización, conflicto o indisponibilidad"
+          },
+          "default": {
+            "description": "Error de validación, autorización, conflicto o indisponibilidad"
+          }
+        }
+      }
+    },
+    "/v1/payments/{id}": {
+      "get": {
+        "operationId": "getPayment",
+        "description": "Consulta autenticada. Tras vencer el QR, A cierra el pago pendiente y devuelve expired. Un abono posterior al cierre queda en revisión operativa.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,100}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Operación confirmada",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Payment"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error de validación, autorización, conflicto o indisponibilidad"
+          }
+        }
+      }
+    },
+    "/v1/fulfillment/redeem": {
+      "post": {
+        "operationId": "redeem",
+        "description": "Solo personal autorizado. A verifica pertenencia y pago y consume una sola vez de forma atómica. B nunca invoca esta operación. A y C deben acordar el comprobante de recogida.",
+        "security": [
+          {
+            "merchantBearer": [],
+            "staffCapability": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "payment_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,100}$"
+                  },
+                  "token": {
+                    "type": "string",
+                    "description": "Código de recogida del cliente"
+                  }
+                },
+                "required": [
+                  "payment_id",
+                  "token"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Operación confirmada",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "redeemed": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "redeemed"
+                  ]
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error de validación, autorización, conflicto o indisponibilidad"
+          },
+          "409": {
+            "description": "Error de validación, autorización, conflicto o indisponibilidad"
+          },
+          "default": {
+            "description": "Error de validación, autorización, conflicto o indisponibilidad"
+          },
+          "410": {
+            "description": "El token presentado es correcto y ha vencido (token_expired)."
+          }
+        }
+      }
+    },
+    "/wp-json/sentinelpay/v1/callback/{mode}": {
+      "servers": [
+        {
+          "url": "https://store.example.invalid"
+        }
+      ],
+      "post": {
+        "operationId": "notifyWooCommerce",
+        "security": [
+          {
+            "callbackHmac": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "mode",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "sandbox",
+                "production"
+              ]
+            }
+          },
+          {
+            "name": "X-SP-Time",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]{10}$"
+            }
+          }
+        ],
+        "description": "HMAC-SHA256 en hexadecimal minúsculo sobre timestamp ASCII, punto y cuerpo crudo. Ventana ±300 s. Refirmar cada reintento manteniendo event_id. GET a A confirma el estado.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Event"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Operación confirmada",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "accepted": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "accepted"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Error de validación, autorización, conflicto o indisponibilidad"
+          },
+          "401": {
+            "description": "Error de validación, autorización, conflicto o indisponibilidad"
+          },
+          "409": {
+            "description": "Error de validación, autorización, conflicto o indisponibilidad"
+          },
+          "503": {
+            "description": "Error de validación, autorización, conflicto o indisponibilidad"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "merchantBearer": {
+        "type": "http",
+        "scheme": "bearer"
+      },
+      "callbackHmac": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-SP-Signature"
+      },
+      "staffCapability": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Staff-Token"
+      }
+    },
+    "schemas": {
+      "Create": {
+        "type": "object",
+        "properties": {
+          "merchant_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,100}$"
+          },
+          "order_id": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,15}$"
+          },
+          "amount_cents": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 999999999999
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "MXN"
+            ]
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "sandbox",
+              "production"
+            ]
+          }
+        },
+        "required": [
+          "merchant_id",
+          "order_id",
+          "amount_cents",
+          "currency",
+          "mode"
+        ]
+      },
+      "Payment": {
+        "type": "object",
+        "properties": {
+          "merchant_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,100}$"
+          },
+          "order_id": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,15}$"
+          },
+          "amount_cents": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 999999999999
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "MXN"
+            ]
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "sandbox",
+              "production"
+            ]
+          },
+          "payment_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,100}$"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "paid",
+              "failed",
+              "expired"
+            ]
+          },
+          "checkout_url": {
+            "type": "string",
+            "format": "uri"
+          }
+        },
+        "required": [
+          "merchant_id",
+          "order_id",
+          "amount_cents",
+          "currency",
+          "mode",
+          "payment_id",
+          "status"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "pending"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "checkout_url"
+              ]
+            }
+          }
+        ]
+      },
+      "Event": {
+        "type": "object",
+        "properties": {
+          "merchant_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,100}$"
+          },
+          "order_id": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,15}$"
+          },
+          "amount_cents": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 999999999999
+          },
+          "currency": {
+            "type": "string",
+            "enum": [
+              "MXN"
+            ]
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "sandbox",
+              "production"
+            ]
+          },
+          "payment_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,100}$"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "paid",
+              "failed",
+              "expired"
+            ]
+          },
+          "event_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,100}$"
+          }
+        },
+        "required": [
+          "merchant_id",
+          "order_id",
+          "amount_cents",
+          "currency",
+          "mode",
+          "payment_id",
+          "status",
+          "event_id"
+        ]
+      }
+    }
+  }
+}

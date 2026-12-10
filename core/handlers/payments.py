@@ -75,7 +75,10 @@ def lambda_handler(event: dict, context) -> dict:
         if existing_idem:
             if existing_idem["orderId"] != order_id or int(existing_idem["amountMinor"]) != amount_minor:
                 return _res(409, {"code": "IDEMPOTENCY_CONFLICT", "message": "Idempotency-Key usada con datos distintos."}, req_id)
-            return _res(201, existing_idem["responseSnapshot"], req_id)
+            snapshot = dict(existing_idem["responseSnapshot"])
+            snapshot["amountMinor"] = amount_minor
+            return _res(201, snapshot, req_id)
+
 
         charge = create_codi_charge(order_id, amount_minor, currency, merchant.get("pey", {}))
         payment_id = f"pay_{uuid.uuid4().hex[:20]}"

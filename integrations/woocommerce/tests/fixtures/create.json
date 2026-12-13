@@ -1,0 +1,7 @@
+{
+  "merchant_id": "store_demo",
+  "order_id": "42",
+  "amount_cents": 12345,
+  "currency": "MXN",
+  "mode": "sandbox"
+}
